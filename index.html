@@ -3078,19 +3078,20 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         if(!pred||!Number.isFinite(pred.total))throw new Error("精簡封存資料無法重播");
       });
 
-      await test("賽前快照建立、去重、盤口變動及完賽封存", () => {
-        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb;
+      await test("賽前快照建立、全清單去重、歷史完整保留及完賽補結果", () => {
+        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb, oldNow=Date.now;
         try {
           const date=shiftDate(getSystemTodayStr(),30), game={code:"INTEGRATION-TEST",time:"23:59",away:"客隊測試",home:"主隊測試",totalLine:220,
             intlSpreadLineAway:-3.5,intlSpreadOddsAway:1.91,intlSpreadLineHome:3.5,intlSpreadOddsHome:1.95,actualAway:null,actualHome:null};
           db={settings:{totWSeason:.7,totWLast10:.1,totWLast5:.2,totSplitWeight:.2,totB2bPenalty:1,pkWSeason:.7,pkWLast10:0,pkWLast5:.3,pkSplitWeight:.2,pkB2bPenalty:1,pkHomeAdv:2,totalStd:18,marginStd:15,marketBlend:.15,nextDayPenalty:.5},
             dates:{[date]:{games:[game]}},predictionSnapshots:{}};
-          analyzeGame=()=>({engineVersion:"4.0.1",v401Prediction:{available:true,historyInputs:{schemaVersion:2,leagueEfficiency:112,away:{n:3},home:{n:3},},totals:{adjustments:{}}},
+          analyzeGame=()=>({engineVersion:"4.0.1",v401Prediction:{available:true,historyInputs:{schemaVersion:2,leagueEfficiency:112,away:{n:3},home:{n:3}},totals:{adjustments:{}}},
             predAway:108,predHome:112,predTotal:220,predDiff:4,calTotalMean:221,calDiffMean:3,overProb:.52,underProb:.46,totalPushProb:.02,
             homeWinProb:.6,awayWinProb:.4,twHomeWinProb:.6,twAwayWinProb:.4,intlHomeWinProb:.6,intlAwayWinProb:.4,
             pkEngine403:{rawHome:.6,calibratedHome:.6,distribution:"Normal（冷啟動）",calibration:"未校準（冷啟動）",trainingCount:0},
             pkWinProb:.6,bestTotalSide:"大分 220",pkWinner:"主隊測試贏"});
           saveDb=()=>{};
+          let clock=oldNow();Date.now=()=>++clock;
           capturePregamePredictionSnapshots(date);
           const id=getPredictionSnapshotGameId(date,game);
           if(db.predictionSnapshots[id]?.length!==1)throw new Error("首次預測未建立一筆快照");
@@ -3099,12 +3100,14 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
             if(marketSnap[key]!==value)throw new Error(`${key} 未寫入賽前市場快照`);
           capturePregamePredictionSnapshots(date);
           if(db.predictionSnapshots[id].length!==1)throw new Error("相同內容重複建立快照");
-          game.totalLine=221;capturePregamePredictionSnapshots(date);
-          if(db.predictionSnapshots[id].length!==2)throw new Error("盤口變動未建立新快照");
+          for(const line of [221,222,223,224,225]) { game.totalLine=line; capturePregamePredictionSnapshots(date); }
+          if(db.predictionSnapshots[id].length!==6)throw new Error("超過四筆的歷史快照未完整保留");
           game.actualAway=105;game.actualHome=110;capturePregamePredictionSnapshots(date);
-          if(db.predictionSnapshots[id].length!==1||!db.predictionSnapshots[id][0].actual||db.predictionSnapshots[id][0].actual.total!==215)
-            throw new Error("完賽後未保留最新賽前預測並附加實際比分");
-        } finally { db=oldDb; analyzeGame=oldAnalyze; saveDb=oldSave; }
+          const finalList=db.predictionSnapshots[id];
+          if(finalList.length!==6)throw new Error("完賽後歷史快照數量遭縮減");
+          if(!finalList.every(s=>s.actual&&s.actual.away===105&&s.actual.home===110&&s.actual.total===215))
+            throw new Error("完賽後未對全部歷史快照補入正確實際比分");
+        } finally { Date.now=oldNow; db=oldDb; analyzeGame=oldAnalyze; saveDb=oldSave; }
       });
 
       await test("舊備份初始化快照欄位", () => {
@@ -3220,10 +3223,28 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
           if(out.runs!==1000||totalCount!==1000)throw new Error("模擬次數或勝分差分配總數不一致");
           if(Math.abs(out.pk.home+out.pk.away-1)>1e-12)throw new Error("PK 機率未加總為 1");
           if(out.totals.some(x=>Math.abs(x.over+x.under+x.push-1)>1e-12))throw new Error("大小分機率未加總為 1");
-          const res={calTotalMean:223.9,calDiffMean:7.6};
-          if(mcGetLatest("2099-01-01",game,res)?.stale)throw new Error("新模擬不應立即過期");
-          game.totalLine=228.5;
-          if(!mcGetLatest("2099-01-01",game,res)?.stale)throw new Error("盤口變更後舊模擬未標記過期");
+         const normalizedGame = normalizeGameRecord(game);
+const analysis = analyzeGame(normalizedGame, "2099-01-01");
+
+const fresh = mcGetLatest(
+  "2099-01-01",
+  normalizedGame,
+  analysis
+);
+
+if (!fresh || fresh.stale)
+  throw new Error("新模擬不應立即過期");
+
+normalizedGame.totalLine = 228.5;
+
+const stale = mcGetLatest(
+  "2099-01-01",
+  normalizedGame,
+  analysis
+);
+
+if (!stale?.stale)
+  throw new Error("盤口變更後舊模擬未標記過期");
         } finally {db=oldDb;analyzeGame=oldAnalyze;saveDb=oldSave;}
       });
 
@@ -3426,6 +3447,23 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
       return {total:away+home,away,home};
     }
 
+    // 統一解析快照時間：支援 ISO 字串、Date、Unix 秒及 Unix 毫秒。
+    function parseTimestampMs(value) {
+      if (value == null || value === "") return NaN;
+      if (value instanceof Date) return value.getTime();
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) return NaN;
+        return Math.abs(value) < 1e11 ? value * 1000 : value;
+      }
+      const text = String(value).trim();
+      if (!text) return NaN;
+      if (/^\d{10,13}$/.test(text)) {
+        const n = Number(text);
+        return text.length <= 10 ? n * 1000 : n;
+      }
+      return Date.parse(text);
+    }
+
     function v407MarginBucket(diff) {
       const a=Math.abs(Number(diff));
       if(!Number.isFinite(a)||a<0.5)return -1;
@@ -3446,7 +3484,7 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
       const byGame=new Map();
       for(const [groupId,list] of Object.entries(db.predictionSnapshots||{})) if(Array.isArray(list)) for(const snap of list||[]) {
         const p=snap?.prediction||{},a=snap?.actual||{},h=snap?.historyInputs||{};
-        const at=Date.parse(snap?.predictionAt||''),tip=Number(snap?.tipoffAt),actualAt=Date.parse(a?.recordedAt||'');
+        const at=parseTimestampMs(snap?.predictionAt),tip=Number(snap?.tipoffAt),actualAt=parseTimestampMs(a?.recordedAt);
         const diff=Number(a.diff),date=String(snap.date||''),gameId=String(snap.gameId||groupId||'');
         if(!['4.0.2-ESPN-independent','4.0.3-pk-independent','4.0.4-pk-independent','4.0.3-pk-independent-v2'].includes(snap?.engineVersion))continue;
         if(!Number.isFinite(at)||!Number.isFinite(tip)||!(at<tip)||!Number.isFinite(actualAt)||!(actualAt>=tip)||!Number.isFinite(diff)||diff===0)continue;
@@ -3524,8 +3562,8 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         for (const [gameId, snapshots] of Object.entries(db.predictionSnapshots || {})) {
           if (!Array.isArray(snapshots) || !snapshots.length) continue;
           const snap = [...snapshots].filter(x => x && x.engineVersion === "4.0.2-ESPN-independent" && x.actual && x.market &&
-            Number.isFinite(Date.parse(x.predictionAt)) && Number.isFinite(Number(x.tipoffAt)) && Date.parse(x.predictionAt) < Number(x.tipoffAt) &&
-            [1,2].includes(x.historyInputs?.schemaVersion)).sort((a,b)=>Date.parse(b.predictionAt)-Date.parse(a.predictionAt))[0];
+            Number.isFinite(parseTimestampMs(x.predictionAt)) && Number.isFinite(Number(x.tipoffAt)) && parseTimestampMs(x.predictionAt) < Number(x.tipoffAt) &&
+            [1,2].includes(x.historyInputs?.schemaVersion)).sort((a,b)=>parseTimestampMs(b.predictionAt)-parseTimestampMs(a.predictionAt))[0];
           if (!snap || seen.has(gameId)) continue;
           const line = snap.market.totalLine ?? snap.market.intlTotalLine;
           const actual = Number(snap.actual.total);
@@ -3821,7 +3859,7 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
     }
     function v403ValidSnapshot(snap) {
       const p=snap?.prediction||{}, a=snap?.actual;
-      const at=Date.parse(snap?.predictionAt||""), tip=Number(snap?.tipoffAt);
+      const at=parseTimestampMs(snap?.predictionAt), tip=Number(snap?.tipoffAt);
       const modelDiff=p.rawDiffMean??p.predDiff;
       return [V403_PK_VERSION,"4.0.3-pk-independent"].includes(snap?.engineVersion) && Number.isFinite(at)&&Number.isFinite(tip)&&at<tip &&
         modelDiff!==null && modelDiff!==undefined && Number.isFinite(Number(modelDiff)) &&
@@ -3829,12 +3867,12 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         a?.diff!==null && a?.diff!==undefined && Number.isFinite(Number(a.diff)) && Number(a.diff)!==0;
     }
     function v403GetTrainingRows(cutoffAt=Date.now()) {
-      const cutoff=Number.isFinite(Number(cutoffAt))?Number(cutoffAt):Date.parse(cutoffAt);
+      const cutoff=parseTimestampMs(cutoffAt);
       if(!Number.isFinite(cutoff)) return [];
       const byGame=new Map();
       for(const [groupId,list] of Object.entries(db.predictionSnapshots||{})) if(Array.isArray(list)) for(const snap of list) {
         if(!v403ValidSnapshot(snap)) continue;
-        const actualAt=Date.parse(snap.actual?.recordedAt||""), at=Date.parse(snap.predictionAt||""), tip=Number(snap.tipoffAt);
+        const actualAt=parseTimestampMs(snap.actual?.recordedAt), at=parseTimestampMs(snap.predictionAt), tip=Number(snap.tipoffAt);
         if(!Number.isFinite(actualAt)||!Number.isFinite(at)||!Number.isFinite(tip)||!(at<tip)||!(actualAt>=tip)||!(actualAt<cutoff)) continue;
         const gameId=String(snap.gameId||groupId||"");
         const date=String(snap.date||"");
@@ -3935,10 +3973,10 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
     }
     // v4.0.7：大小分與勝分差使用獨立封存資料的 Rolling-Origin 校準。
     function v406SnapshotRows(kind, prefix="tw", cutoffAt=Date.now()) {
-      const cutoff=Number(cutoffAt), rows=[], seen=new Map();
+      const cutoff=parseTimestampMs(cutoffAt), rows=[], seen=new Map();
       for(const [groupId,list] of Object.entries(db.predictionSnapshots||{})) if(Array.isArray(list)) for(const snap of list) {
         const p=snap?.prediction||{}, a=snap?.actual||{};
-        const at=Date.parse(snap?.predictionAt||""), tip=Number(snap?.tipoffAt), actualAt=Date.parse(a.recordedAt||"");
+        const at=parseTimestampMs(snap?.predictionAt), tip=Number(snap?.tipoffAt), actualAt=parseTimestampMs(a.recordedAt);
         if(![V403_PK_VERSION,"4.0.3-pk-independent"].includes(snap?.engineVersion)||!Number.isFinite(at)||!Number.isFinite(tip)||!Number.isFinite(actualAt)||!(at<tip)||!(actualAt>=tip)||!(actualAt<cutoff)) continue;
         const gameId=String(snap.gameId||groupId||""), date=String(snap.date||"");
         if(!gameId||!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
@@ -4300,16 +4338,7 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         if (!Array.isArray(list) || !list.length) continue;
         const actual = { away:Number(game.actualAway), home:Number(game.actualHome), total:Number(game.actualAway)+Number(game.actualHome), diff:Number(game.actualHome)-Number(game.actualAway), recordedAt:nowIso };
         list.forEach(snap => { if (!snap.actual) { snap.actual = actual; changed = true; } });
-        if (list.length > 1) {
-          const latestByEngine=new Map();
-          for(const snap of list) {
-            const engine=String(snap.engineVersion||"unknown"), at=Date.parse(snap.predictionAt||"");
-            const old=latestByEngine.get(engine), oldAt=Date.parse(old?.predictionAt||"");
-            if(!old||(!Number.isFinite(oldAt)&&Number.isFinite(at))||(Number.isFinite(at)&&at>oldAt)) latestByEngine.set(engine,snap);
-          }
-          const compact=[...latestByEngine.values()].sort((a,b)=>Date.parse(a.predictionAt||"")-Date.parse(b.predictionAt||""));
-          if(backupCanonical(compact)!==backupCanonical(list)){db.predictionSnapshots[id]=compact;changed=true;}
-        }
+
       }
       const games = db.dates?.[dateStr]?.games || [];
       for (const game of games) {
@@ -4348,10 +4377,10 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         const predictionAt = new Date(completedPredictionAt).toISOString();
         const fingerprint = JSON.stringify({ engineVersion, tipoffAt, settings, market, prediction });
         const list = Array.isArray(db.predictionSnapshots[id]) ? db.predictionSnapshots[id] : [];
-        if (list[list.length - 1]?.fingerprint === fingerprint) continue;
+        if (list.some(s => s?.fingerprint === fingerprint)) continue;
         list.push({ snapshotId:`${id}|${completedPredictionAt}`, gameId:id, date:dateStr, teams:{away:game.away,home:game.home}, predictionAt, tipoffAt, engineVersion, settings, market, prediction,
           historyInputs:result.v401Prediction.historyInputs, actual:null, fingerprint });
-        db.predictionSnapshots[id] = list.slice(-4);
+        db.predictionSnapshots[id] = list;
         changed = true;
       }
       if (changed) saveDb();
@@ -4363,8 +4392,8 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
       let excludedMissingRecordedAt=0, excludedBeforeTipoff=0, excludedInvalid=0;
       for(const [groupId,list] of Object.entries(db.predictionSnapshots||{})) if(Array.isArray(list)) for(const snap of list) {
         if(!v403ValidSnapshot(snap)) { excludedInvalid++; continue; }
-        const predictionAt=Date.parse(snap.predictionAt||""), tipoffAt=Number(snap.tipoffAt);
-        const actualAt=Date.parse(snap.actual?.recordedAt||"");
+        const predictionAt=parseTimestampMs(snap.predictionAt), tipoffAt=Number(snap.tipoffAt);
+        const actualAt=parseTimestampMs(snap.actual?.recordedAt);
         if(!Number.isFinite(actualAt)) { excludedMissingRecordedAt++; continue; }
         if(!(predictionAt<tipoffAt) || !(actualAt>=tipoffAt)) { excludedBeforeTipoff++; continue; }
         const gameId=String(snap.gameId||groupId||"");
@@ -4381,7 +4410,7 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
           predictionAt:snap.predictionAt,tipoffAt:snap.tipoffAt,probabilities:probs,
           market:snap.market||{},snapshotId:snap.snapshotId||null};
         const old=byGame.get(gameId);
-        if(!old||predictionAt>Date.parse(old.predictionAt||"")) byGame.set(gameId,row);
+        if(!old||predictionAt>parseTimestampMs(old.predictionAt)) byGame.set(gameId,row);
       }
       const rows=[...byGame.values()].sort((a,b)=>a.date.localeCompare(b.date)||a.gameId.localeCompare(b.gameId));
       const summarize=(key)=>{
@@ -4472,8 +4501,8 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
       for (const [gameId, snapshots] of Object.entries(db.predictionSnapshots || {})) {
         if (!Array.isArray(snapshots) || !snapshots.length) continue;
         const snap = [...snapshots].filter(x => x && x.engineVersion === "4.0.2-ESPN-independent" && x.actual &&
-          Number.isFinite(Date.parse(x.predictionAt)) && Date.parse(x.predictionAt) < targetCutoff && Number(x.tipoffAt) < targetCutoff)
-          .sort((a,b)=>Date.parse(b.predictionAt)-Date.parse(a.predictionAt))[0];
+          Number.isFinite(parseTimestampMs(x.predictionAt)) && parseTimestampMs(x.predictionAt) < targetCutoff && Number(x.tipoffAt) < targetCutoff)
+          .sort((a,b)=>parseTimestampMs(b.predictionAt)-parseTimestampMs(a.predictionAt))[0];
         if (!snap || snap.date > dateStr) continue;
         const m = snap.market || {}, p = snap.prediction || {}, a = snap.actual || {};
         const itemG = { code:gameId, totalLine:m.totalLine, overOdds:m.overOdds, underOdds:m.underOdds, intlTotalLine:m.intlTotalLine,
@@ -5053,11 +5082,11 @@ const rightSub = res.isFinished
 
     function v407GetFrozenPregameSnapshot(game,date) {
       const list=db.predictionSnapshots?.[String(game.code)]||[];let best=null;
-      for(const snap of list){const at=Date.parse(snap?.predictionAt||''),tip=Number(snap?.tipoffAt),recorded=Date.parse(snap?.actual?.recordedAt||'');
+      for(const snap of list){const at=parseTimestampMs(snap?.predictionAt),tip=Number(snap?.tipoffAt),recorded=parseTimestampMs(snap?.actual?.recordedAt);
         if(!snap?.actual||!Number.isFinite(at)||!Number.isFinite(tip)||!(at<tip)||!Number.isFinite(recorded)||recorded<tip)continue;
         if(String(snap.date||'')!==String(date))continue;
         if(!['4.0.2-ESPN-independent','4.0.3-pk-independent','4.0.4-pk-independent','4.0.3-pk-independent-v2'].includes(snap.engineVersion))continue;
-        if(!best||at>Date.parse(best.predictionAt))best=snap;
+        if(!best||at>parseTimestampMs(best.predictionAt))best=snap;
       }return best;
     }
     function v407ReplayHistoricalRecord(g,date,res) {
@@ -5353,26 +5382,26 @@ const rightSub = res.isFinished
             <div class="field"><label for="f_home">主隊名稱</label><input id="f_home" value="${escapeHtml(g.home)}"></div>
             <div class="field"><label for="f_b2bAway">客隊背靠背 (B2B)</label><select id="f_b2bAway"><option value="auto" ${g.b2bAwayMode === 'auto' ? 'selected' : ''}>自動偵測前一日</option><option value="on" ${g.b2bAwayMode === 'on' ? 'selected' : ''}>強制啟用</option><option value="off" ${g.b2bAwayMode === 'off' ? 'selected' : ''}>強制關閉</option></select></div>
             <div class="field"><label for="f_b2bHome">主隊背靠背 (B2B)</label><select id="f_b2bHome"><option value="auto" ${g.b2bHomeMode === 'auto' ? 'selected' : ''}>自動偵測前一日</option><option value="on" ${g.b2bHomeMode === 'on' ? 'selected' : ''}>強制啟用</option><option value="off" ${g.b2bHomeMode === 'off' ? 'selected' : ''}>強制關閉</option></select></div>
-            <div class="field"><label for="f_awaySplitFor">客隊【客場】場均得分</label><input type="number" step="0.1" id="f_awaySplitFor" value="${g.awaySplitFor ?? g.awayFor}"></div>
-            <div class="field"><label for="f_awaySplitAg">客隊【客場】場均失分</label><input type="number" step="0.1" id="f_awaySplitAg" value="${g.awaySplitAg ?? g.awayAg}"></div>
-            <div class="field"><label for="f_homeSplitFor">主隊【主場】場均得分</label><input type="number" step="0.1" id="f_homeSplitFor" value="${g.homeSplitFor ?? g.homeFor}"></div>
-            <div class="field"><label for="f_homeSplitAg">主隊【主場】場均失分</label><input type="number" step="0.1" id="f_homeSplitAg" value="${g.homeSplitAg ?? g.homeAg}"></div>
+                        <div class="field"><label for="f_awaySplitFor">${escapeHtml(g.away)}【客場】場均得分</label><input type="number" step="0.1" id="f_awaySplitFor" value="${g.awaySplitFor ?? g.awayFor}"></div>
+            <div class="field"><label for="f_awaySplitAg">${escapeHtml(g.away)}【客場】場均失分</label><input type="number" step="0.1" id="f_awaySplitAg" value="${g.awaySplitAg ?? g.awayAg}"></div>
+            <div class="field"><label for="f_homeSplitFor">${escapeHtml(g.home)}【主場】場均得分</label><input type="number" step="0.1" id="f_homeSplitFor" value="${g.homeSplitFor ?? g.homeFor}"></div>
+            <div class="field"><label for="f_homeSplitAg">${escapeHtml(g.home)}【主場】場均失分</label><input type="number" step="0.1" id="f_homeSplitAg" value="${g.homeSplitAg ?? g.homeAg}"></div>
             <div class="field"><label for="f_totalLine">台彩大小線</label><input type="number" step="0.5" id="f_totalLine" value="${g.totalLine ?? ''}"></div>
             <div class="field"><label for="f_intlTotalLine">國際大小線</label><input type="number" step="0.5" id="f_intlTotalLine" value="${g.intlTotalLine ?? ''}"></div>
             <div class="field"><label for="f_overOdds">台彩大分賠率</label><input type="number" step="0.01" id="f_overOdds" value="${g.overOdds ?? ''}"></div>
             <div class="field"><label for="f_underOdds">台彩小分賠率</label><input type="number" step="0.01" id="f_underOdds" value="${g.underOdds ?? ''}"></div>
             <div class="field"><label for="f_intlOverOdds">國際大分賠率</label><input type="number" step="0.01" id="f_intlOverOdds" value="${g.intlOverOdds ?? ''}"></div>
             <div class="field"><label for="f_intlUnderOdds">國際小分賠率</label><input type="number" step="0.01" id="f_intlUnderOdds" value="${g.intlUnderOdds ?? ''}"></div>
-            <div class="field"><label for="f_pkAwayOdds">台彩獨贏賠率 (客)</label><input type="number" step="0.01" id="f_pkAwayOdds" value="${g.pkAwayOdds ?? ''}"></div>
-            <div class="field"><label for="f_pkHomeOdds">台彩獨贏賠率 (主)</label><input type="number" step="0.01" id="f_pkHomeOdds" value="${g.pkHomeOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlPkAwayOdds">獨贏國際賠率 (客)</label><input type="number" step="0.01" id="f_intlPkAwayOdds" value="${g.intlPkAwayOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlPkHomeOdds">獨贏國際賠率 (主)</label><input type="number" step="0.01" id="f_intlPkHomeOdds" value="${g.intlPkHomeOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadLineAway">國際讓分線（客）</label><input type="number" step="0.5" id="f_intlSpreadLineAway" value="${g.intlSpreadLineAway ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadOddsAway">國際讓分賠率（客）</label><input type="number" step="0.01" id="f_intlSpreadOddsAway" value="${g.intlSpreadOddsAway ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadLineHome">國際讓分線（主）</label><input type="number" step="0.5" id="f_intlSpreadLineHome" value="${g.intlSpreadLineHome ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadOddsHome">國際讓分賠率（主）</label><input type="number" step="0.01" id="f_intlSpreadOddsHome" value="${g.intlSpreadOddsHome ?? ''}"></div>
-            <div class="field"><label for="f_actualAway">終場客隊得分</label><input type="number" id="f_actualAway" value="${g.actualAway ?? ''}"></div>
-            <div class="field"><label for="f_actualHome">終場主隊得分</label><input type="number" id="f_actualHome" value="${g.actualHome ?? ''}"></div>
+            <div class="field"><label for="f_pkAwayOdds">台彩獨贏賠率 (${escapeHtml(g.away)})</label><input type="number" step="0.01" id="f_pkAwayOdds" value="${g.pkAwayOdds ?? ''}"></div>
+            <div class="field"><label for="f_pkHomeOdds">台彩獨贏賠率 (${escapeHtml(g.home)})</label><input type="number" step="0.01" id="f_pkHomeOdds" value="${g.pkHomeOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlPkAwayOdds">獨贏國際賠率 (${escapeHtml(g.away)})</label><input type="number" step="0.01" id="f_intlPkAwayOdds" value="${g.intlPkAwayOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlPkHomeOdds">獨贏國際賠率 (${escapeHtml(g.home)})</label><input type="number" step="0.01" id="f_intlPkHomeOdds" value="${g.intlPkHomeOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadLineAway">國際讓分線（${escapeHtml(g.away)}）</label><input type="number" step="0.5" id="f_intlSpreadLineAway" value="${g.intlSpreadLineAway ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadOddsAway">國際讓分賠率（${escapeHtml(g.away)}）</label><input type="number" step="0.01" id="f_intlSpreadOddsAway" value="${g.intlSpreadOddsAway ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadLineHome">國際讓分線（${escapeHtml(g.home)}）</label><input type="number" step="0.5" id="f_intlSpreadLineHome" value="${g.intlSpreadLineHome ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadOddsHome">國際讓分賠率（${escapeHtml(g.home)}）</label><input type="number" step="0.01" id="f_intlSpreadOddsHome" value="${g.intlSpreadOddsHome ?? ''}"></div>
+            <div class="field"><label for="f_actualAway">終場${escapeHtml(g.away)}客隊得分</label><input type="number" id="f_actualAway" value="${g.actualAway ?? ''}"></div>
+            <div class="field"><label for="f_actualHome">終場${escapeHtml(g.home)}主隊得分</label><input type="number" id="f_actualHome" value="${g.actualHome ?? ''}"></div>
           </div>
           <details class="sub-fold">
             <summary>展開編輯勝分差 12 選 1 賠率（填入後總表與明細自動納入 +EV 掃描）</summary>
@@ -6869,6 +6898,13 @@ function renderOcrReviewBody() {
       check("Platt 校準輸出保持機率範圍",()=>{const f=v403FitPlatt(Array.from({length:40},(_,i)=>({p:.1+i*.02,y:i>20?1:0})));const p=f(.65);if(!(p>0&&p<1))throw Error("Platt 機率越界");});
       check("Isotonic 校準保持單調",()=>{const f=v403FitIsotonic([{p:.2,y:1},{p:.3,y:0},{p:.4,y:1},{p:.8,y:1},{p:.9,y:0}]);if(f(.2)>f(.9))throw Error("Isotonic 非單調");});
       check("Beta-Binomial 校準避免 0／1 極端值",()=>{const f=v403FitBetaBins(Array.from({length:30},()=>({p:.2,y:0})));const p=f(.2);if(!(p>0&&p<1))throw Error("Beta 先驗收縮失效");});
+       check("數字型毫秒時間戳可正確解析並進入歷史訓練",()=>{
+         const tip=Date.parse("2026-12-01T02:00:00Z"), ms=tip+60000;
+         if(parseTimestampMs(ms)!==ms||parseTimestampMs(String(ms))!==ms||parseTimestampMs(new Date(ms).toISOString())!==ms)throw Error("時間戳格式解析不一致");
+         const oldDb=db;try{db={predictionSnapshots:{G:[{engineVersion:V403_PK_VERSION,gameId:"G",date:"2026-12-01",predictionAt:new Date(tip-60000).toISOString(),tipoffAt:tip,prediction:{predDiff:2,pkRawHomeWinProb:.6},actual:{diff:3,recordedAt:ms}}]}};
+           const rows=v403GetTrainingRows(ms+1);if(rows.length!==1||rows[0].actualAt!==ms)throw Error("數字型 recordedAt 未納入有效訓練");
+         }finally{db=oldDb;}
+       });
       check("PK 訓練列按 Game ID 去重且要求賽果開賽後記錄",()=>{
         const oldDb=db;try{const tip=Date.parse("2026-12-01T02:00:00Z"),base={engineVersion:V403_PK_VERSION,date:"2026-12-01",tipoffAt:tip,prediction:{predDiff:2,pkRawHomeWinProb:.6},actual:{diff:3,recordedAt:new Date(tip+60000).toISOString()}};
           db={predictionSnapshots:{G1:[{...base,gameId:"G1",predictionAt:new Date(tip-120000).toISOString()},{...base,gameId:"G1",predictionAt:new Date(tip-60000).toISOString()}],G2:[{...base,gameId:"G2",predictionAt:new Date(tip-120000).toISOString(),actual:{diff:3,recordedAt:new Date(tip-60000).toISOString()}}]}};
