@@ -5382,26 +5382,26 @@ const rightSub = res.isFinished
             <div class="field"><label for="f_home">主隊名稱</label><input id="f_home" value="${escapeHtml(g.home)}"></div>
             <div class="field"><label for="f_b2bAway">客隊背靠背 (B2B)</label><select id="f_b2bAway"><option value="auto" ${g.b2bAwayMode === 'auto' ? 'selected' : ''}>自動偵測前一日</option><option value="on" ${g.b2bAwayMode === 'on' ? 'selected' : ''}>強制啟用</option><option value="off" ${g.b2bAwayMode === 'off' ? 'selected' : ''}>強制關閉</option></select></div>
             <div class="field"><label for="f_b2bHome">主隊背靠背 (B2B)</label><select id="f_b2bHome"><option value="auto" ${g.b2bHomeMode === 'auto' ? 'selected' : ''}>自動偵測前一日</option><option value="on" ${g.b2bHomeMode === 'on' ? 'selected' : ''}>強制啟用</option><option value="off" ${g.b2bHomeMode === 'off' ? 'selected' : ''}>強制關閉</option></select></div>
-                        <div class="field"><label for="f_awaySplitFor">${escapeHtml(g.away)}【客場】場均得分</label><input type="number" step="0.1" id="f_awaySplitFor" value="${g.awaySplitFor ?? g.awayFor}"></div>
-            <div class="field"><label for="f_awaySplitAg">${escapeHtml(g.away)}【客場】場均失分</label><input type="number" step="0.1" id="f_awaySplitAg" value="${g.awaySplitAg ?? g.awayAg}"></div>
-            <div class="field"><label for="f_homeSplitFor">${escapeHtml(g.home)}【主場】場均得分</label><input type="number" step="0.1" id="f_homeSplitFor" value="${g.homeSplitFor ?? g.homeFor}"></div>
-            <div class="field"><label for="f_homeSplitAg">${escapeHtml(g.home)}【主場】場均失分</label><input type="number" step="0.1" id="f_homeSplitAg" value="${g.homeSplitAg ?? g.homeAg}"></div>
+            <div class="field"><label for="f_awaySplitFor">【${escapeHtml(g.away)}】客場場均得分</label><input type="number" step="0.1" id="f_awaySplitFor" value="${g.awaySplitFor ?? g.awayFor}"></div>
+            <div class="field"><label for="f_awaySplitAg">【${escapeHtml(g.away)}】客場場均失分</label><input type="number" step="0.1" id="f_awaySplitAg" value="${g.awaySplitAg ?? g.awayAg}"></div>
+            <div class="field"><label for="f_homeSplitFor">【${escapeHtml(g.home)}】主場場均得分</label><input type="number" step="0.1" id="f_homeSplitFor" value="${g.homeSplitFor ?? g.homeFor}"></div>
+            <div class="field"><label for="f_homeSplitAg">【${escapeHtml(g.home)}】主場場均失分</label><input type="number" step="0.1" id="f_homeSplitAg" value="${g.homeSplitAg ?? g.homeAg}"></div>
             <div class="field"><label for="f_totalLine">台彩大小線</label><input type="number" step="0.5" id="f_totalLine" value="${g.totalLine ?? ''}"></div>
             <div class="field"><label for="f_intlTotalLine">國際大小線</label><input type="number" step="0.5" id="f_intlTotalLine" value="${g.intlTotalLine ?? ''}"></div>
             <div class="field"><label for="f_overOdds">台彩大分賠率</label><input type="number" step="0.01" id="f_overOdds" value="${g.overOdds ?? ''}"></div>
             <div class="field"><label for="f_underOdds">台彩小分賠率</label><input type="number" step="0.01" id="f_underOdds" value="${g.underOdds ?? ''}"></div>
             <div class="field"><label for="f_intlOverOdds">國際大分賠率</label><input type="number" step="0.01" id="f_intlOverOdds" value="${g.intlOverOdds ?? ''}"></div>
             <div class="field"><label for="f_intlUnderOdds">國際小分賠率</label><input type="number" step="0.01" id="f_intlUnderOdds" value="${g.intlUnderOdds ?? ''}"></div>
-            <div class="field"><label for="f_pkAwayOdds">台彩獨贏賠率 (${escapeHtml(g.away)})</label><input type="number" step="0.01" id="f_pkAwayOdds" value="${g.pkAwayOdds ?? ''}"></div>
-            <div class="field"><label for="f_pkHomeOdds">台彩獨贏賠率 (${escapeHtml(g.home)})</label><input type="number" step="0.01" id="f_pkHomeOdds" value="${g.pkHomeOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlPkAwayOdds">獨贏國際賠率 (${escapeHtml(g.away)})</label><input type="number" step="0.01" id="f_intlPkAwayOdds" value="${g.intlPkAwayOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlPkHomeOdds">獨贏國際賠率 (${escapeHtml(g.home)})</label><input type="number" step="0.01" id="f_intlPkHomeOdds" value="${g.intlPkHomeOdds ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadLineAway">國際讓分線（${escapeHtml(g.away)}）</label><input type="number" step="0.5" id="f_intlSpreadLineAway" value="${g.intlSpreadLineAway ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadOddsAway">國際讓分賠率（${escapeHtml(g.away)}）</label><input type="number" step="0.01" id="f_intlSpreadOddsAway" value="${g.intlSpreadOddsAway ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadLineHome">國際讓分線（${escapeHtml(g.home)}）</label><input type="number" step="0.5" id="f_intlSpreadLineHome" value="${g.intlSpreadLineHome ?? ''}"></div>
-            <div class="field"><label for="f_intlSpreadOddsHome">國際讓分賠率（${escapeHtml(g.home)}）</label><input type="number" step="0.01" id="f_intlSpreadOddsHome" value="${g.intlSpreadOddsHome ?? ''}"></div>
-            <div class="field"><label for="f_actualAway">終場${escapeHtml(g.away)}客隊得分</label><input type="number" id="f_actualAway" value="${g.actualAway ?? ''}"></div>
-            <div class="field"><label for="f_actualHome">終場${escapeHtml(g.home)}主隊得分</label><input type="number" id="f_actualHome" value="${g.actualHome ?? ''}"></div>
+            <div class="field"><label for="f_pkAwayOdds">台彩獨贏賠率【${escapeHtml(g.away)}】</label><input type="number" step="0.01" id="f_pkAwayOdds" value="${g.pkAwayOdds ?? ''}"></div>
+            <div class="field"><label for="f_pkHomeOdds">台彩獨贏賠率【${escapeHtml(g.home)}】</label><input type="number" step="0.01" id="f_pkHomeOdds" value="${g.pkHomeOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlPkAwayOdds">獨贏國際賠率【${escapeHtml(g.away)}】</label><input type="number" step="0.01" id="f_intlPkAwayOdds" value="${g.intlPkAwayOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlPkHomeOdds">獨贏國際賠率【${escapeHtml(g.home)}】</label><input type="number" step="0.01" id="f_intlPkHomeOdds" value="${g.intlPkHomeOdds ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadLineAway">國際讓分線【${escapeHtml(g.away)}】</label><input type="number" step="0.5" id="f_intlSpreadLineAway" value="${g.intlSpreadLineAway ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadOddsAway">國際讓分賠率【${escapeHtml(g.away)}】</label><input type="number" step="0.01" id="f_intlSpreadOddsAway" value="${g.intlSpreadOddsAway ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadLineHome">國際讓分線【${escapeHtml(g.home)}】</label><input type="number" step="0.5" id="f_intlSpreadLineHome" value="${g.intlSpreadLineHome ?? ''}"></div>
+            <div class="field"><label for="f_intlSpreadOddsHome">國際讓分賠率【${escapeHtml(g.home)}】</label><input type="number" step="0.01" id="f_intlSpreadOddsHome" value="${g.intlSpreadOddsHome ?? ''}"></div>
+            <div class="field"><label for="f_actualAway">終場【${escapeHtml(g.away)}】客隊得分</label><input type="number" id="f_actualAway" value="${g.actualAway ?? ''}"></div>
+            <div class="field"><label for="f_actualHome">終場【${escapeHtml(g.home)}】主隊得分</label><input type="number" id="f_actualHome" value="${g.actualHome ?? ''}"></div>
           </div>
           <details class="sub-fold">
             <summary>展開編輯勝分差 12 選 1 賠率（填入後總表與明細自動納入 +EV 掃描）</summary>
