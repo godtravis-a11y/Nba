@@ -2,9 +2,9 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="nba-build" content="v5.0.1-integration" />
+  <meta name="nba-build" content="v5.0.3-integration" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>NBA-v5.0.2 歷史比分與雲端同步整合版</title>
+  <title>NBA-v5.0.3 歷史比分與雲端同步整合版</title>
   <style>
     :root {
       --bg: #0b1220;
@@ -680,26 +680,34 @@ window.__SNAPSHOT_DATA__ = {"settings":{"modelConfigVersion":2,"totalsOptimizati
       return backupIsMeaningful(record?.[idField]) ? `${idField}:${String(record[idField])}` : `json:${backupCanonical(record)}`;
     }
 
-    function mergeBackupRecordArrays(current, incoming, idField, stats) {
-      const output = [];
-      const indexes = new Map();
-      const append = (records, fromIncoming) => {
-        if (!Array.isArray(records)) return;
-        for (const record of records) {
-          const key = getBackupRecordKey(record, idField);
-          if (indexes.has(key)) {
-            const i = indexes.get(key);
-            const prior=output[i];const a=parseTimestampMs(prior.actual?.recordedAt??prior.updatedAt??prior.createdAt??prior.predictionAt), b=parseTimestampMs(record.actual?.recordedAt??record.updatedAt??record.createdAt??record.predictionAt);if(Number.isFinite(a)&&Number.isFinite(b)&&b>a)output[i]=backupClone(record);
-          } else {
-            indexes.set(key, output.length);
-            output.push(backupClone(record));
-            if (fromIncoming) stats.newRecords++;
-          }
-        }
-      };
-      append(current, false);
-      append(incoming, true);
-      return output;
+    function v503RecordValid(r,id) {
+      if(!r||typeof r!=="object"||Array.isArray(r)||typeof r[id]!=="string"||!r[id].trim())return false;
+      const finite=x=>x!==null&&x!==undefined&&x!==""&&Number.isFinite(Number(x));
+      if(id==="snapshotId")return typeof r.gameId==="string"&&!!r.gameId&&/^\d{4}-\d{2}-\d{2}$/.test(r.date||"")&&r.prediction&&typeof r.prediction==="object"&&!Array.isArray(r.prediction)&&Object.keys(r.prediction).length>0&&finite(r.tipoffAt)&&parseTimestampMs(r.predictionAt)<Number(r.tipoffAt)&&(!r.actual||v503ActualValid(r.actual,r.tipoffAt));
+      return !!r.gameCode&&/^\d{4}-\d{2}-\d{2}$/.test(r.dateStr||"")&&Number.isInteger(r.runs)&&r.runs>0&&[r.means?.total,r.means?.margin,r.pk?.home,r.pk?.away].every(finite)&&Number(r.pk.home)>=0&&Number(r.pk.away)>=0&&Math.abs(Number(r.pk.home)+Number(r.pk.away)-1)<.002;
+    }
+    function v503ActualValid(a,tip){return !!a&&[a.away,a.home,a.total,a.diff].every(Number.isInteger)&&a.away>0&&a.home>0&&a.away!==a.home&&a.total===a.away+a.home&&a.diff===a.home-a.away&&Number.isFinite(parseTimestampMs(a.recordedAt))&&parseTimestampMs(a.recordedAt)>=Number(tip);}
+    function v503RecordChoice(prior,record,id){
+      if(backupCanonical(prior)===backupCanonical(record))return prior;
+      if(id==="snapshotId"){
+        const frozen=r=>{const x=backupClone(r);delete x.actual;delete x.updatedAt;return x;};
+        if(backupCanonical(frozen(prior))!==backupCanonical(frozen(record)))return prior;
+        if(!prior.actual&&v503ActualValid(record.actual,prior.tipoffAt))return {...prior,actual:backupClone(record.actual)};
+        if(prior.actual&&record.actual&&parseTimestampMs(record.actual.recordedAt)>parseTimestampMs(prior.actual.recordedAt))return {...prior,actual:backupClone(record.actual)};
+        return prior;
+      }
+      // A run is immutable; only a complete newer run with the same identity may replace it.
+      const a=parseTimestampMs(prior.updatedAt??prior.createdAt),b=parseTimestampMs(record.updatedAt??record.createdAt);
+      return prior.gameCode===record.gameCode&&prior.dateStr===record.dateStr&&Number.isFinite(a)&&Number.isFinite(b)&&b>a?record:prior;
+    }
+    function mergeBackupRecordArrays(current,incoming,idField,stats){
+      const map=new Map();
+      for(const [list,isIncoming] of [[current,false],[incoming,true]])for(const r of Array.isArray(list)?list:[]){
+        if(!v503RecordValid(r,idField)){if(!isIncoming&&r?.[idField]&&!map.has(r[idField]))map.set(r[idField],backupClone(r));continue;}
+        const key=r[idField],old=map.get(key);
+        if(!old){map.set(key,backupClone(r));if(isIncoming)stats.newRecords=(stats.newRecords||0)+1;}
+        else map.set(key,backupClone(v503RecordValid(old,idField)?v503RecordChoice(old,r,idField):r));
+      }return [...map.values()];
     }
 
     function mergeBackupData(currentDb, incomingDb) {
@@ -758,7 +766,7 @@ window.__SNAPSHOT_DATA__ = {"settings":{"modelConfigVersion":2,"totalsOptimizati
       if (!output.predictionSnapshots || typeof output.predictionSnapshots !== "object" || Array.isArray(output.predictionSnapshots)) output.predictionSnapshots = {};
       for (const [key, records] of Object.entries(incomingDb.predictionSnapshots || {})) {
         if (!Array.isArray(output.predictionSnapshots[key])) {
-          output.predictionSnapshots[key] = backupClone(records || []);
+          output.predictionSnapshots[key] = mergeBackupRecordArrays([],records,"snapshotId",stats);
           stats.newSnapshotGroups++;
           stats.newSnapshots += records?.length || 0;
         } else {
@@ -771,7 +779,7 @@ window.__SNAPSHOT_DATA__ = {"settings":{"modelConfigVersion":2,"totalsOptimizati
       if (!output.monteCarloRuns || typeof output.monteCarloRuns !== "object" || Array.isArray(output.monteCarloRuns)) output.monteCarloRuns = {};
       for (const [key, records] of Object.entries(incomingDb.monteCarloRuns || {})) {
         if (!Array.isArray(output.monteCarloRuns[key])) {
-          output.monteCarloRuns[key] = backupClone(records || []);
+          output.monteCarloRuns[key] = mergeBackupRecordArrays([],records,"runId",stats);
           stats.newMcGroups++;
           stats.newMcRuns += records?.length || 0;
         } else {
@@ -1323,7 +1331,7 @@ window.__SNAPSHOT_DATA__ = {"settings":{"modelConfigVersion":2,"totalsOptimizati
     function mcGameKey(dateStr, g) { return `${dateStr}|${String(g.code || '').trim()}|${g.away}|${g.home}`; }
     function mcMarketFingerprint(dateStr, g, res) {
       const payload = {
-        engine:"5.0.1", historyVersion:v501HistoryVersion(), joint:v501JointResiduals(Date.now()), dateStr, code:g.code, away:g.away, home:g.home,
+        engine:"5.0.3", historyVersion:v501HistoryVersion(), joint:v501JointResiduals(Date.now()), dateStr, code:g.code, away:g.away, home:g.home,
         totalLine:g.totalLine, intlTotalLine:g.intlTotalLine,
         overOdds:g.overOdds, underOdds:g.underOdds, intlOverOdds:g.intlOverOdds, intlUnderOdds:g.intlUnderOdds,
         pkAwayOdds:g.pkAwayOdds, pkHomeOdds:g.pkHomeOdds, intlPkAwayOdds:g.intlPkAwayOdds, intlPkHomeOdds:g.intlPkHomeOdds,
@@ -3007,6 +3015,10 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
     }
 
     async function runIntegrationSelfTests() {
+      if(v501Cloud.busy){showToast("雲端同步中，請稍後測試");return;}v503Testing=true;try{return await v503RunTests();}finally{v503Testing=false;}
+    }
+    let v503Testing=false;
+    async function v503RunTests() {
       const panel = document.getElementById("integrationTestResults");
       if (!panel) return;
       panel.style.display = "block";
@@ -3122,14 +3134,13 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         if(!clean.predictionSnapshots||typeof clean.predictionSnapshots!=="object") throw new Error("舊資料庫未初始化 predictionSnapshots");
       });
 
-      await test("安全合併保留原始盤口、設定與預測快照", () => {
-        const current={settings:{modelConfigVersion:2,totWSeason:.7},dates:{"2026-12-16":{games:[{code:"GAME-001",away:"客隊",home:"主隊",totalLine:220,actualAway:null}]}},predictionSnapshots:{"GAME-001":[{snapshotId:"SNAP-001",gameId:"GAME-001",prediction:{total:220},actual:null}]},monteCarloRuns:{}};
-        const incoming={settings:{modelConfigVersion:2,totWSeason:.2},dates:{"2026-12-16":{games:[{code:"GAME-001",away:"客隊",home:"主隊",totalLine:230,actualAway:110}]}},predictionSnapshots:{"GAME-001":[{snapshotId:"SNAP-001",gameId:"GAME-001",prediction:{total:230},actual:{total:220}}]},monteCarloRuns:{}};
-        const merged=mergeBackupData(current,incoming).data;
-        const game=merged.dates["2026-12-16"].games[0], snap=merged.predictionSnapshots["GAME-001"][0];
-        if(game.totalLine!==220||game.actualAway!==110)throw new Error("盤口保留或缺值補入錯誤");
-        if(snap.prediction.total!==220||snap.actual.total!==220)throw new Error("快照保留或缺值補入錯誤");
-        if(merged.settings.totWSeason!==.7)throw new Error("原設定被覆蓋");
+      const fixtureSnap=(id="s1",total=220)=>({snapshotId:id,gameId:"g",date:"2026-12-16",predictionAt:"2026-12-16T00:00:00Z",tipoffAt:Date.parse("2026-12-16T02:00:00Z"),prediction:{total},actual:null});
+      const fixtureActual={away:109,home:111,total:220,diff:2,recordedAt:"2026-12-16T05:00:00Z"};
+      const fixtureRun=(id="r1",runs=10000)=>({runId:id,gameCode:"g",dateStr:"2026-12-16",createdAt:"2026-12-16T00:00:00Z",runs,means:{total:220,margin:2},pk:{home:.55,away:.45}});
+      await test("安全合併保留原始盤口、設定與預測快照",()=>{
+        const snap=fixtureSnap();const current={settings:{modelConfigVersion:2,totWSeason:.7},dates:{"2026-12-16":{games:[{code:"g",away:"客隊",home:"主隊",totalLine:220,actualAway:null}]}},predictionSnapshots:{g:[snap]}};
+        const incoming={settings:{modelConfigVersion:2,totWSeason:.2},dates:{"2026-12-16":{games:[{code:"g",away:"客隊",home:"主隊",totalLine:230,actualAway:109}]}},predictionSnapshots:{g:[{...snap,actual:fixtureActual}]}};
+        const m=mergeBackupData(current,incoming).data;eq(m.dates["2026-12-16"].games[0].totalLine,220);eq(m.settings.totWSeason,.7);eq(m.predictionSnapshots.g[0].actual,fixtureActual);eq(m.predictionSnapshots.g[0].prediction,snap.prediction);
       });
 
       await test("不同 ESPN Game ID 的相同對戰不會誤刪", () => {
@@ -3147,18 +3158,13 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
         if(backupCanonical(first.data)!==backupCanonical(second.data))throw new Error("重複匯入改變資料內容");
       });
 
-      await test("預測快照依 snapshotId 合併且不重複", () => {
-        const current={dates:{},predictionSnapshots:{g:[{snapshotId:"s1",prediction:{total:220},actual:null}]},monteCarloRuns:{}};
-        const incoming={dates:{},predictionSnapshots:{g:[{snapshotId:"s1",prediction:{total:230},actual:{total:220}},{snapshotId:"s2",prediction:{total:225}}]},monteCarloRuns:{}};
-        const merged=mergeBackupData(current,incoming).data;
-        if(merged.predictionSnapshots.g.length!==2||merged.predictionSnapshots.g[0].prediction.total!==220||merged.predictionSnapshots.g[0].actual.total!==220)throw new Error("快照 ID 合併錯誤");
+      await test("預測快照依 snapshotId 合併且不重複",()=>{
+        const a=fixtureSnap(),b={...a,actual:fixtureActual},c=fixtureSnap("s2",225),bad={...b,prediction:{total:230}};
+        const m=mergeBackupRecordArrays([a],[bad,b,c,c],"snapshotId",{});eq(m.length,2);eq(m[0],b);eq(m[1],c);eq(mergeBackupRecordArrays([a],[bad],"snapshotId",{})[0],a);
       });
-
-      await test("Monte Carlo 依 runId 合併且保留既有結果", () => {
-        const current={dates:{},predictionSnapshots:{},monteCarloRuns:{g:[{runId:"r1",runs:10000,result:{mean:220}}]}};
-        const incoming={dates:{},predictionSnapshots:{},monteCarloRuns:{g:[{runId:"r1",runs:20000,result:{mean:225},note:"補充"},{runId:"r2",runs:5000}]}};
-        const merged=mergeBackupData(current,incoming).data;
-        if(merged.monteCarloRuns.g.length!==2||merged.monteCarloRuns.g[0].runs!==10000||merged.monteCarloRuns.g[0].result.mean!==220||merged.monteCarloRuns.g[0].note!=="補充")throw new Error("Monte Carlo 合併錯誤");
+      await test("Monte Carlo 依 runId 原子合併且保留既有結果",()=>{
+        const a=fixtureRun(),b={...fixtureRun("r1",20000),note:"不可拼接"},c=fixtureRun("r2",5000);
+        const m=mergeBackupRecordArrays([a],[b,c,{runId:"bad"}],"runId",{});eq(m,[a,c]);const newer={...b,updatedAt:"2026-12-16T01:00:00Z"};eq(mergeBackupRecordArrays([a],[newer],"runId",{}),[newer]);
       });
 
       await test("不同型別欄位不覆蓋既有非空值", () => {
@@ -3218,8 +3224,10 @@ async function backfillPriorEspnGames(targetDateStr, parentToken) {
       });
 
       await test("Monte Carlo 同一批比分樣本完整分配至 PK／大小分／12 區間", async () => {
-        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb;
+        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb, oldLimits=v501HistoryLimits;
         try {
+          // 合成測試專用範圍，不讀寫正式 ESPN 索引。
+          v501HistoryLimits=async()=>({minTeamScore:60,maxTeamScore:180,minTotal:140,maxTotal:330,maxMargin:65});
           db={settings:{totalStd:18.5,marginStd:15.5,marketBlend:.15},monteCarloRuns:{}};
           analyzeGame=()=>({calTotalMean:223.9,calDiffMean:7.6,pkEngine403:{distribution:"normal",calibration:"test",calibrationFit:p=>p, residuals:[], distributionKind:"normal",trainingCount:0,calibratedHome:.6,twFinalHome:.6,intlFinalHome:.6}});
           saveDb=async()=>true;
@@ -3251,12 +3259,14 @@ const stale = mcGetLatest(
 
 if (!stale?.stale)
   throw new Error("盤口變更後舊模擬未標記過期");
-        } finally {db=oldDb;analyzeGame=oldAnalyze;saveDb=oldSave;}
+        } finally {db=oldDb;analyzeGame=oldAnalyze;saveDb=oldSave;v501HistoryLimits=oldLimits;}
       });
 
       await test("Monte Carlo 無有效盤口時不覆蓋原始模型", async () => {
-        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb;
+        const oldDb=db, oldAnalyze=analyzeGame, oldSave=saveDb, oldLimits=v501HistoryLimits;
         try {
+          // 合成測試專用範圍，不讀寫正式 ESPN 索引。
+          v501HistoryLimits=async()=>({minTeamScore:60,maxTeamScore:180,minTotal:140,maxTotal:330,maxMargin:65});
           db={settings:{totalStd:18.5,marginStd:15.5,marketBlend:.15},monteCarloRuns:{}};
           analyzeGame=()=>({calTotalMean:220,calDiffMean:4,homeWinProb:.62,awayWinProb:.38,twHomeWinProb:.62,twAwayWinProb:.38,intlHomeWinProb:.62,intlAwayWinProb:.38,pkEngine403:{distribution:"normal",calibration:"test",calibrationFit:p=>p, residuals:[], distributionKind:"normal",trainingCount:0,calibratedHome:.62,twFinalHome:.62,intlFinalHome:.62}});
           saveDb=async()=>true;
@@ -3265,7 +3275,7 @@ if (!stale?.stale)
           const base={calTotalMean:220,calDiffMean:4,homeWinProb:.62,awayWinProb:.38,twHomeWinProb:.62,twAwayWinProb:.38,intlHomeWinProb:.62,intlAwayWinProb:.38};
           const applied=applyMonteCarloToAnalysis("2099-01-02",game,base);
           near(applied.homeWinProb,.62,"無有效盤口時不應覆蓋原始 PK 機率");
-        } finally {db=oldDb;analyzeGame=oldAnalyze;saveDb=oldSave;}
+        } finally {db=oldDb;analyzeGame=oldAnalyze;saveDb=oldSave;v501HistoryLimits=oldLimits;}
       });
 
       await test("國際盤九欄位跨 ESPN 賽程更新完整保留",()=>{
@@ -3428,10 +3438,13 @@ if (!stale?.stale)
 
       const pkSuite = window.__V403_PK_TEST__ ? window.__V403_PK_TEST__() : {checks:[],failed:[{name:"v4.0.7 PK 測試模組未載入"}]};
       (pkSuite.checks || []).forEach(x => results.push({name:"PK｜"+x.name,ok:x.pass,error:x.error}));
+      await test("v5.0.3 Isotonic 重複機率與不等樣本數保持單調",()=>{const f=v403FitIsotonic([{p:.1,y:1},{p:.1,y:0},{p:.3,y:1},...Array.from({length:30},()=>({p:.8,y:1}))]);let last=0;for(let i=0;i<=1000;i++){const p=f(i/1000);if(p<last-1e-12)throw Error("非單調");last=p;}});
+      await test("v5.0.3 大小分市場樣本不足不融合",()=>{const rows=Array.from({length:15},(_,i)=>({date:"2026-12-"+String(1+Math.floor(i/3)).padStart(2,"0"),raw:.55,y:i%2,market:i===14?.99:null}));eq(v406RollingBinary(rows,true).weight,0);});
+      await test("v5.0.3 快照錯誤比分及時間不封存",()=>{const a=fixtureSnap();eq(mergeBackupRecordArrays([a],[{...a,actual:{...fixtureActual,total:999}}],"snapshotId",{}),[a]);eq(mergeBackupRecordArrays([a],[{...a,actual:{...fixtureActual,recordedAt:a.predictionAt}}],"snapshotId",{}),[a]);});
       const passed=results.filter(x=>x.ok).length, failed=results.length-passed;
       panel.innerHTML=`<div style="font-weight:800;color:${failed?"var(--red)":"var(--green)"}">整合測試：${passed}/${results.length} 通過</div>`+
         results.map(x=>`<div style="padding:4px 0;border-bottom:1px solid var(--border)"><b style="color:${x.ok?"var(--green)":"var(--red)"}">${x.ok?"✓":"✕"} ${escapeHtml(x.name)}</b>${x.ok?"":`<div class="sub">${escapeHtml(x.error)}</div>`}</div>`).join("")+
-        `<div class="sub" style="margin-top:8px">此測試只使用合成資料，不會修改正式賽程、盤口、預測快照或使用者設定。</div>`;
+        `<div class="sub" style="margin-top:8px">此測試只使用合成資料（MC 使用測試專用比分範圍），不會修改正式 ESPN 極值、賽程、盤口、預測快照或使用者設定。</div>`;
       return {passed,failed,results};
     }
 
@@ -3844,11 +3857,13 @@ if (!stale?.stale)
       for(let k=0;k<700;k++) { let ga=0,gb=0; for(const r of rows){const x=Math.log(v403ClampProb(r.p)/(1-v403ClampProb(r.p)));const q=1/(1+Math.exp(-Math.max(-30,Math.min(30,a*x+b))));ga+=(q-r.y)*x;gb+=q-r.y;} const rate=.025/Math.max(1,rows.length); a=Math.max(0,Math.min(8,a-rate*(ga+.2*(a-1)))); b=Math.max(-8,Math.min(8,b-rate*gb)); }
       return p=>{const x=Math.log(v403ClampProb(p)/(1-v403ClampProb(p)));return v403ClampProb(1/(1+Math.exp(-Math.max(-30,Math.min(30,a*x+b)))));};
     }
-    function v403FitIsotonic(rows) {
-      const sorted=rows.slice().sort((a,b)=>a.p-b.p); const blocks=[];
-      for(const r of sorted){blocks.push({lo:r.p,hi:r.p,n:1,sum:r.y});while(blocks.length>1){const b=blocks[blocks.length-1],a=blocks[blocks.length-2];if(a.sum/a.n<=b.sum/b.n)break;blocks.splice(-2,2,{lo:a.lo,hi:b.hi,n:a.n+b.n,sum:a.sum+b.sum});}}
-      return p=>{const x=v403ClampProb(p);let b=blocks.find(z=>x>=z.lo&&x<=z.hi);if(!blocks.length)return x;if(!b)b=blocks.find(z=>x<z.lo)||blocks[blocks.length-1];return v403ClampProb((b.sum+1)/(b.n+2));};
+    function v403FitIsotonic(rows){
+      const groups=[];for(const r of rows.slice().sort((a,b)=>a.p-b.p)){const last=groups.at(-1);if(last&&last.lo===r.p){last.n++;last.sum+=r.y;}else groups.push({lo:r.p,hi:r.p,n:1,sum:r.y});}
+      const blocks=[];for(const g of groups){blocks.push(g);while(blocks.length>1){const b=blocks.at(-1),a=blocks.at(-2);if(a.sum/a.n<=b.sum/b.n)break;blocks.splice(-2,2,{lo:a.lo,hi:b.hi,n:a.n+b.n,sum:a.sum+b.sum});}}
+      const val=b=>.02+.96*b.sum/b.n;
+      return p=>{const x=v403ClampProb(p);if(!blocks.length)return x;for(let i=0;i<blocks.length;i++){const b=blocks[i];if(x<=b.hi){if(i&&x<b.lo){const a=blocks[i-1];return v403ClampProb(val(a)+(val(b)-val(a))*(x-a.hi)/(b.lo-a.hi));}return v403ClampProb(val(b));}}return v403ClampProb(val(blocks.at(-1)));};
     }
+
     function v403FitBetaBins(rows, bins=10) {
       const groups=Array.from({length:bins},()=>({n:0,y:0}));
       rows.forEach(r=>{const i=Math.min(bins-1,Math.floor(v403ClampProb(r.p)*bins));groups[i].n++;groups[i].y+=r.y;});
@@ -3955,10 +3970,10 @@ if (!stale?.stale)
       const oosDates=new Set(oos.map(r=>r.date));
       if(marketRows.length<10||dates.length<5||oos.length<5||oosDates.size<2)
         return {weight:0,count:marketRows.length,enabled:false,oosGames:oos.length,oosDates:oosDates.size};
-      let best={weight:0,score:Infinity,brier:Infinity};
+      let best={weight:0,score:Infinity,brier:Infinity,hit:-1};
       for(let w=0;w<=.80001;w+=.025) {
         const score=v403LogLoss(oos,r=>r.p*(1-w)+r.m*w), brier=v403Brier(oos,r=>r.p*(1-w)+r.m*w);
-        if(score<best.score-1e-12||(Math.abs(score-best.score)<=1e-12&&brier<best.brier)) best={weight:Number(w.toFixed(3)),score,brier};
+        const hit=v501Hit(oos,r=>r.p*(1-w)+r.m*w);if(hit>best.hit||(hit===best.hit&&(score<best.score-1e-12||(Math.abs(score-best.score)<=1e-12&&brier<best.brier)))) best={weight:Number(w.toFixed(3)),score,brier,hit};
       }
       return {weight:best.weight,count:marketRows.length,enabled:true,validationLogLoss:best.score,validationBrier:best.brier,oosGames:oos.length,oosDates:oosDates.size};
     }
@@ -4028,15 +4043,15 @@ if (!stale?.stale)
       if(!eligible) return {eligible:false,count:rows.length,oosGames:oos.length,oosDates:new Set(oos.map(r=>r.date)).size,fit:p=>v403ClampProb(p),weight:0};
       const base=v403LogLoss(oos,r=>r.raw), calibrated=v403LogLoss(oos,r=>r.p);
       const rawHit=v501Hit(oos,r=>r.raw),calHit=v501Hit(oos,r=>r.p);const useCalibration=calHit>rawHit||(calHit===rawHit&&calibrated<base-1e-5);
-      let best={weight:0,loss:Infinity};
+      let best={weight:0,loss:Infinity,hit:-1};
       const marketOos=oos.filter(r=>r.m!==null);
       const modelKey=useCalibration?"p":"raw";
       const modelMarketLoss=marketOos.length?v403LogLoss(marketOos,r=>r[modelKey]):Infinity;
-      if(includeMarket&&marketOos.length) for(let w=0;w<=.80001;w+=.025) {
+      if(includeMarket&&v406Eligible(rows.filter(r=>r.market!=null),marketOos)) for(let w=0;w<=.80001;w+=.025) {
         const loss=v403LogLoss(marketOos,r=>r[modelKey]*(1-w)+r.m*w);
-        if(loss<best.loss-1e-10) best={weight:Number(w.toFixed(3)),loss};
+        const hit=v501Hit(marketOos,r=>r[modelKey]*(1-w)+r.m*w);if(hit>best.hit||(hit===best.hit&&loss<best.loss-1e-10)) best={weight:Number(w.toFixed(3)),loss,hit};
       }
-      if(!includeMarket||!Number.isFinite(best.loss)||best.loss>=modelMarketLoss-1e-5) best.weight=0;
+      if(!includeMarket||!Number.isFinite(best.loss)||(best.hit===v501Hit(marketOos,r=>r[modelKey])&&best.loss>=modelMarketLoss-1e-5)) best.weight=0;
       const fitRows=rows.map(r=>({p:r.raw,y:r.y})), fit=v403FitBetaBins(fitRows);
       return {eligible:true,count:rows.length,oosGames:oos.length,oosDates:new Set(oos.map(r=>r.date)).size,baseLogLoss:base,calibratedLogLoss:calibrated,useCalibration,fit,weight:best.weight,validationLogLoss:best.loss};
     }
@@ -4063,7 +4078,7 @@ if (!stale?.stale)
       }
       if(!v406Eligible(rows,oos)) return {buckets:rawBuckets,eligible:false,count:rows.length,oosGames:oos.length};
       const ll=(arr,key)=>arr.reduce((a,r)=>a-Math.log(Math.max(1e-9,r[key][r.y])),0)/arr.length;
-      const base=ll(oos,"raw"),cal=ll(oos,"p"),use=cal<base-1e-5;
+      const hit=key=>oos.reduce((n,r)=>n+(r[key].indexOf(Math.max(...r[key]))===r.y),0)/oos.length;const base=ll(oos,"raw"),cal=ll(oos,"p"),use=hit("p")>hit("raw")||(hit("p")===hit("raw")&&cal<base-1e-5);
       if(!use) return {buckets:rawBuckets,eligible:true,used:false,count:rows.length,oosGames:oos.length,baseLogLoss:base,calibratedLogLoss:cal};
       const fits=Array.from({length:12},(_,k)=>v403FitBetaBins(rows.map(r=>({p:r.probs[k],y:r.y===k?1:0}))));
       let q=rawBuckets.map((b,k)=>fits[k](b.prob)),sum=q.reduce((a,b)=>a+b,0); if(!(sum>0)) return {buckets:rawBuckets,eligible:true,used:false,count:rows.length,oosGames:oos.length};
@@ -5522,11 +5537,12 @@ const rightSub = res.isFinished
         return `<div class="card"><div class="card-header"><div><div class="title">ESPN 歷史賽程完整性檢查</div><div class="sub">統計區間 ${start} ～ ${end}（台灣日期）；場次時間採「編輯盤口／登錄賽果」欄位的台灣開賽時間</div></div><span class="badge ${pendingDays ? "b-yellow" : "b-green"}">${pendingDays ? "尚未完整" : "日期已驗證"}</span></div><div class="kpi-grid"><div class="kpi"><div class="k-lbl">應檢查日期</div><div class="k-val">${totalDays}</div></div><div class="kpi"><div class="k-lbl">已驗證日期</div><div class="k-val" style="color:var(--green)">${verifiedDays}</div></div><div class="kpi"><div class="k-lbl">待補／異常日期</div><div class="k-val" style="color:${pendingDays ? "var(--yellow)" : "var(--green)"}">${pendingDays}</div></div><div class="kpi"><div class="k-lbl">官方賽事／解析賽事</div><div class="k-val">${expectedGames} / ${parsedGames}</div></div></div><div class="sub" style="margin:8px 0;color:var(--text)">空賽程 ${emptyDays} 天 · 請求失敗 ${failedDays} 天 · 解析異常 ${mismatchDays} 天。只有已驗證的日期才會被視為歷史賽程完整。</div>${issues.length ? `<div class="table-wrap"><table><thead><tr><th>日期</th><th>狀態</th><th>原因</th><th>原始／解析</th></tr></thead><tbody>${issueHtml}</tbody></table></div>` : `<div class="sub">目前沒有已記錄的異常日期；首次同步完成後會顯示逐日結果。</div>`}<div class="title" style="margin-top:14px">各隊主客場場次交叉檢查</div><div class="sub" style="margin:5px 0 8px">統計區間 ${start} ～ ${end}；「賽程」為已匯入場次，「完賽」為已取得雙方有效比分。若兩者差距過大，代表賽果回補尚未完成。</div><div class="table-wrap"><table><thead><tr><th>球隊</th><th>賽程</th><th>客場</th><th>主場</th><th>完賽</th><th>客場完賽</th><th>主場完賽</th></tr></thead><tbody>${teamAuditRows}</tbody></table></div></div>`;
       })();
       return `
-        <details class="card" open><summary><b>NBA v5.0.2｜歷史比分與雲端同步整合版</b></summary>
-        <div class="sub" style="line-height:1.8;margin-top:8px">ESPN 近兩年真實比分索引；禁止備份極值。MC 拒絕非法比分、同批樣本統計三市場。時間截止、校準門檻與走盤修正。Google Sheets OAuth 同步（5秒檢查、SHA256、版本衝突停止）。純 MC 大小分及勝分差直接顯示同批樣本，PK 市場融合獨立計算。保留既有介面、過盤與資料。</div>
+        <details class="card" open><summary><b>NBA v5.0.3｜歷史比分與雲端同步整合版</b></summary>
+        <div class="sub" style="line-height:1.8;margin-top:8px">v5.0.3：快照完賽驗證、MC 原子整併、Isotonic 單調校準、三市場命中率優先、OAuth 記憶啟用狀態與嘗試自動授權。ESPN 近兩年真實比分索引；禁止備份極值。MC 拒絕非法比分、同批樣本統計三市場。時間截止、校準門檻與走盤修正。Google Sheets OAuth 同步（5秒檢查、SHA256、版本衝突停止）。純 MC 大小分及勝分差直接顯示同批樣本，PK 市場融合獨立計算。保留既有介面、過盤與資料。</div>
         <div class="sub" id="v501CloudStatus">${escapeHtml(v501Cloud.status)}</div><button type="button" class="btn-primary" onclick="window.nbaCloudConnect()">連線 Google 試算表</button> <button type="button" class="btn-secondary" onclick="window.nbaCloudDisconnect()">停止同步</button>
         <div class="sub" id="v501HistoryStatus">${escapeHtml(v501HistoryStatus)}</div><button type="button" class="btn-secondary" onclick="window.nbaHistoryRefresh()">更新 ESPN 近兩年賽果</button></details>
         ${scheduleAuditPanel}
+        <details class="sub-fold"><summary>舊版 v5.0.2 更新說明</summary><div class="sub">初始化保護、儲存例外處理、ESPN 歷史比分及雲端同步整合。</div></details>
         <details class="sub-fold"><summary>舊版 v4.0.7 更新說明</summary><div class="card" style="border:1px solid var(--accent);">
           <div class="card-header"><div><div class="title">NBA-v4.0.7｜PK／勝分差最佳化 + 即時比分 + 儲存保護</div><div class="sub">Monte Carlo 使用同一批模擬比分統計 PK、大小分與 12 區間；聯合殘差樣本不足時採獨立中性假設並明確標示。</div></div><span class="pill-pick">三市場獨立融合測試版</span></div>
           <div class="sub" style="line-height:1.8;color:var(--text)">
@@ -5541,7 +5557,7 @@ const rightSub = res.isFinished
           <div class="sub" id="v403PkStatus" style="margin-top:8px">目前有效快照：PK ${v403GetTrainingRows().length} 筆 · 台彩大小分 ${v406SnapshotRows("total","tw").length} 筆 · 國際大小分 ${v406SnapshotRows("total","intl").length} 筆 · 勝分差 ${v406SnapshotRows("margin").length} 筆；啟用門檻：30 場／5 日期／8 場 OOS／2 個 OOS 日期。</div>
         </div></details>
         <div class="card">
-          <div class="card-header"><div><div class="title">NBA-v5.0.2 整合自我測試</div><div class="sub">原有功能回歸 + PK／勝分差最佳化、即時比分、市場隔離與賽前快照測試</div></div></div>
+          <div class="card-header"><div><div class="title">NBA-v5.0.3 整合自我測試</div><div class="sub">原有功能回歸 + PK／勝分差最佳化、即時比分、市場隔離與賽前快照測試</div></div></div>
           <button type="button" class="btn-primary" id="runIntegrationSelfTestsBtn">執行整合測試</button>
           <div id="integrationTestResults" class="sub" style="display:none;margin-top:10px"></div>
         </div>
@@ -6788,7 +6804,7 @@ function renderOcrReviewBody() {
       startLiveScorePolling();
     }
     function v502Start(){v502Boot().catch(e=>{console.error("NBA 初始化失敗",e);const el=document.getElementById("mainView");if(el)el.textContent="初始化失敗："+e.message+"。請保留網站資料，勿清除備份。";});}
-    if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",v502Start,{once:true});else v502Start();
+    if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",v502Start,{once:true});else queueMicrotask(v502Start);
 
     document.getElementById("gameSelect").onchange = e => { currentGameIdx = Number(e.target.value); renderAll(); };
 
@@ -6966,7 +6982,7 @@ function renderOcrReviewBody() {
     const V501_CLIENT='397024716179-52abv08d95ggnek73p7cgak1v4jqk9n6.apps.googleusercontent.com',V501_SCRIPT='1OKtg8uBxoyeWH2mUxJlj5a8k83eVZw8J22oQbLXe5B8eMLTDUU4ET2TO';
     function v501CloudStatus(s){v501Cloud.status=s;v501Status('v501CloudStatus',s);}
     async function v501Sha(s){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');}
-    async function v501Call(action,extra={}){const r=await fetch('https://script.googleapis.com/v1/scripts/'+V501_SCRIPT+':run',{method:'POST',headers:{Authorization:'Bearer '+v501Cloud.token,'Content-Type':'application/json'},body:JSON.stringify({function:'nbaBridgeRequest',parameters:[{protocol:'NBA_BRIDGE_V1',action,...extra}],devMode:false})});if(r.status===401||r.status===403){window.nbaCloudDisconnect();throw Error('Google 授權失效或部署權限不足');}const j=await r.json(),v=j.response?.result;if(!r.ok||j.error||!v||v.success!==true)throw Error(v?.error||j.error?.message||'GAS '+action+' 失敗');return v;}
+    async function v501Call(action,extra={}){const r=await fetch('https://script.googleapis.com/v1/scripts/'+V501_SCRIPT+':run',{method:'POST',headers:{Authorization:'Bearer '+v501Cloud.token,'Content-Type':'application/json'},body:JSON.stringify({function:'nbaBridgeRequest',parameters:[{protocol:'NBA_BRIDGE_V1',action,...extra}],devMode:false})});if(r.status===401||r.status===403){v503Stop();throw Error('Google 授權失效或部署權限不足，請重新連線');}const j=await r.json(),v=j.response?.result;if(!r.ok||j.error||!v||v.success!==true)throw Error(v?.error||j.error?.message||'GAS '+action+' 失敗');return v;}
     function v501Canonical(x){if(x===undefined)return undefined;if(x===null||typeof x!=='object')return JSON.stringify(x);if(Array.isArray(x))return '['+x.map(v501Canonical).join(',')+']';return '{'+Object.keys(x).sort().filter(k=>x[k]!==undefined).map(k=>JSON.stringify(k)+':'+v501Canonical(x[k])).join(',')+'}';}
     function v501Equal(a,b){return v501Canonical(a)===v501Canonical(b);}
     // Three-way merge at game/snapshot/run granularity. Conflicts stop sync instead of losing either record.
@@ -6976,16 +6992,24 @@ function renderOcrReviewBody() {
       for(const [field,id] of [['predictionSnapshots','snapshotId'],['monteCarloRuns','runId']]){out[field]={};for(const k of new Set([...Object.keys(base[field]||{}),...Object.keys(local[field]||{}),...Object.keys(remote[field]||{})]))out[field][k]=records(base[field]?.[k],local[field]?.[k],remote[field]?.[k],id,field+'/'+k);}
       for(const field of ['settings','historyScheduleAudit']){out[field]={};for(const k of new Set([...Object.keys(base[field]||{}),...Object.keys(local[field]||{}),...Object.keys(remote[field]||{})])){const x=pick(base[field]?.[k],local[field]?.[k],remote[field]?.[k],field+'/'+k);if(x!==undefined)out[field][k]=x;}}
       const newest=[local.dataUpdatedAt,remote.dataUpdatedAt].filter(Boolean).sort().pop();if(newest)out.dataUpdatedAt=newest;if(conflicts.length)throw Error('資料衝突 '+conflicts.length+' 筆；停止同步並保留雙方資料');return out;}
-    function v501FilterIncoming(x){const finite=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));const ids=new Set();for(const [date,day] of Object.entries(x.dates||{})){if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(day?.games)){delete x.dates[date];continue;}day.games=day.games.filter(g=>{if(!g?.code||typeof g.away!=='string'||!g.away.trim()||typeof g.home!=='string'||!g.home.trim()||ids.has(String(g.code)))return false;ids.add(String(g.code));return true;});}for(const [field,id] of [['predictionSnapshots','snapshotId'],['monteCarloRuns','runId']]){const seen=new Set();for(const [k,list] of Object.entries(x[field]||{})){if(!Array.isArray(list)){delete x[field][k];continue;}x[field][k]=list.filter(r=>{if(!r?.[id]||seen.has(r[id]))return false;let ok=field==='predictionSnapshots'?!!r.gameId&&!!r.prediction&&finite(r.tipoffAt)&&Number.isFinite(parseTimestampMs(r.predictionAt))&&parseTimestampMs(r.predictionAt)<Number(r.tipoffAt):!!r.gameCode&&Number.isInteger(r.runs)&&r.runs>0&&[r.means?.total,r.means?.margin,r.pk?.home,r.pk?.away].every(finite);if(ok)seen.add(r[id]);return ok;});}}return x;}
-    function v501ValidateCloud(x){const ids=new Set();for(const [date,day] of Object.entries(x.dates||{})){if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(day?.games))throw Error('雲端日期資料格式不符');for(const g of day.games){if(!g?.code||!g.away||!g.home||ids.has(String(g.code)))throw Error('雲端比賽 ID 或必要欄位格式不符');ids.add(String(g.code));}}for(const [field,id] of [['predictionSnapshots','snapshotId'],['monteCarloRuns','runId']]){const seen=new Set();for(const list of Object.values(x[field]||{})){if(!Array.isArray(list))throw Error('雲端紀錄格式不符');for(const r of list){if(!r?.[id]||seen.has(r[id]))throw Error('雲端紀錄 ID 格式不符');seen.add(r[id]);if(field==='predictionSnapshots'&&(!r.gameId||!r.prediction||!Number.isFinite(parseTimestampMs(r.predictionAt))||!Number.isFinite(Number(r.tipoffAt))))throw Error('雲端快照格式不符');if(field==='monteCarloRuns'&&(!r.gameCode||!Number.isInteger(r.runs)||r.runs<=0||!r.means||!r.pk))throw Error('雲端 MC 格式不符');}}}}
-    async function v501Tick(){if(!v501Cloud.token||v501Cloud.busy||!dbPersistenceReady||dbStorageMode!=="IndexedDB"||backupImportInProgress)return;v501Cloud.busy=true;try{await dbWriteQueue;const st=await v501Call('status');if(st.version!=='2.2.1')throw Error('GAS 版本需為 2.2.1，現為 '+st.version);let local=backupClone(db), original=backupClone(db), remote=v501Cloud.base;
+    function v501FilterIncoming(x){const finite=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));const ids=new Set();for(const [date,day] of Object.entries(x.dates||{})){if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(day?.games)){delete x.dates[date];continue;}day.games=day.games.filter(g=>{if(!g?.code||typeof g.away!=='string'||!g.away.trim()||typeof g.home!=='string'||!g.home.trim()||ids.has(String(g.code)))return false;ids.add(String(g.code));return true;});}for(const [field,id] of [['predictionSnapshots','snapshotId'],['monteCarloRuns','runId']]){const seen=new Set();for(const [k,list] of Object.entries(x[field]||{})){if(!Array.isArray(list)){delete x[field][k];continue;}x[field][k]=list.filter(r=>{if(!r?.[id]||seen.has(r[id]))return false;let ok=field==='predictionSnapshots'?!!r.gameId&&!!r.prediction&&finite(r.tipoffAt)&&Number.isFinite(parseTimestampMs(r.predictionAt))&&parseTimestampMs(r.predictionAt)<Number(r.tipoffAt):!!r.gameCode&&Number.isInteger(r.runs)&&r.runs>0&&[r.means?.total,r.means?.margin,r.pk?.home,r.pk?.away].every(finite);ok=ok&&v503RecordValid(r,id);if(ok)seen.add(r[id]);return ok;});}}return x;}
+    function v501ValidateCloud(x){const ids=new Set();for(const [date,day] of Object.entries(x.dates||{})){if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(day?.games))throw Error('雲端日期資料格式不符');for(const g of day.games){if(!g?.code||!g.away||!g.home||ids.has(String(g.code)))throw Error('雲端比賽 ID 或必要欄位格式不符');ids.add(String(g.code));}}for(const [field,id] of [['predictionSnapshots','snapshotId'],['monteCarloRuns','runId']]){const seen=new Set();for(const list of Object.values(x[field]||{})){if(!Array.isArray(list))throw Error('雲端紀錄格式不符');for(const r of list){if(!v503RecordValid(r,id)||seen.has(r[id]))throw Error('雲端紀錄 ID 或必要欄位格式不符');seen.add(r[id]);if(field==='predictionSnapshots'&&(!r.gameId||!r.prediction||!Number.isFinite(parseTimestampMs(r.predictionAt))||!Number.isFinite(Number(r.tipoffAt))))throw Error('雲端快照格式不符');if(field==='monteCarloRuns'&&(!r.gameCode||!Number.isInteger(r.runs)||r.runs<=0||!r.means||!r.pk))throw Error('雲端 MC 格式不符');}}}}
+    async function v501Tick(){if(v503Testing||!v501Cloud.token||v501Cloud.busy||!dbPersistenceReady||dbStorageMode!=="IndexedDB"||backupImportInProgress)return;v501Cloud.busy=true;try{await dbWriteQueue;const st=await v501Call('status');if(st.version!=='2.2.1')throw Error('GAS 版本需為 2.2.1，現為 '+st.version);let local=backupClone(db), original=backupClone(db), remote=v501Cloud.base;
       if(v501Cloud.rev!==st.revision||!remote){const got=await v501Call('get');if(typeof got.data!=='string'||await v501Sha(got.data)!==got.sha256)throw Error('雲端 SHA256 驗證失敗');remote=JSON.parse(got.data);if(remote.dates)v501ValidateCloud(remote);if(!remote.dates&&Object.keys(remote).length)throw Error('雲端格式不符');if(!v501Equal(original,db))throw Error("本機有新編輯，下輪重試");local=v501Merge(v501Cloud.base||{},local,remote);v501Cloud.rev=got.revision;v501Cloud.base=remote;}
       if(!v501Equal(original,db))throw Error("本機有新編輯，下輪重試");if(!v501Equal(local,db)){const before=backupClone(db);db=local;if(!await saveDb()){if(v501Equal(db,local))db=before;throw Error("本機同步寫入失敗");}renderAll();}if(!v501Equal(local,db))throw Error("本機有新編輯，下輪重試");
-      if(!v501Equal(local,remote)){v501ValidateCloud(local);const raw=JSON.stringify(local);if(new TextEncoder().encode(raw).length>5000000)throw Error('超過 GAS 5MB 上限');const saved=await v501Call('save',{expectedRevision:v501Cloud.rev,data:raw});const got=await v501Call('get');if(typeof got.data!=='string'||await v501Sha(got.data)!==got.sha256||!v501Equal(JSON.parse(got.data),local))throw Error('雲端寫入回讀不一致，停止同步');v501Cloud.rev=got.revision;v501Cloud.base=JSON.parse(got.data);}
+      if(!v501Equal(local,remote)){if(!v501Cloud.token||v503Testing)throw Error("同步已停止");v501ValidateCloud(local);const raw=JSON.stringify(local);if(new TextEncoder().encode(raw).length>5000000)throw Error('超過 GAS 5MB 上限');const saved=await v501Call('save',{expectedRevision:v501Cloud.rev,data:raw});const got=await v501Call('get');if(typeof got.data!=='string'||await v501Sha(got.data)!==got.sha256||!v501Equal(JSON.parse(got.data),local))throw Error('雲端寫入回讀不一致，停止同步');v501Cloud.rev=got.revision;v501Cloud.base=JSON.parse(got.data);}
       v501CloudStatus('Google Sheets 已驗證同步｜Revision '+v501Cloud.rev);
     }catch(e){v501CloudStatus('同步暫停：'+e.message);if(/衝突|首次連線|回讀|版本需|格式不符/.test(e.message)){clearInterval(v501Cloud.timer);v501Cloud.timer=null;}}finally{v501Cloud.busy=false;}}
-    window.nbaCloudDisconnect=()=>{clearInterval(v501Cloud.timer);v501Cloud.timer=null;v501Cloud.token=null;v501Cloud.rev=null;v501Cloud.base=null;v501CloudStatus('Google 試算表已停止同步');};
-    window.nbaCloudConnect=()=>{const start=()=>{const client=google.accounts.oauth2.initTokenClient({client_id:V501_CLIENT,scope:'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/script.external_request',callback:r=>{if(r.error){v501CloudStatus('OAuth '+r.error);return;}v501Cloud.token=r.access_token;clearInterval(v501Cloud.timer);v501Cloud.timer=setInterval(v501Tick,5000);v501Tick();}});client.requestAccessToken({prompt:'consent'});};if(window.google?.accounts?.oauth2)start();else{const el=document.createElement('script');el.src='https://accounts.google.com/gsi/client';el.onload=start;el.onerror=()=>v501CloudStatus('Google OAuth 載入失敗');document.head.appendChild(el);}};
+    const V503_PREF="nba_cloud_enabled_v503";let v503OAuthPending=false,v503RenewTimer=null,v503OAuthGeneration=0;
+    function v503Pref(value){try{if(value!==undefined)localStorage.setItem(V503_PREF,value?"1":"0");return localStorage.getItem(V503_PREF)==="1";}catch(e){return false;}}
+    function v503Stop(){clearInterval(v501Cloud.timer);clearTimeout(v503RenewTimer);v501Cloud.timer=null;v501Cloud.token=null;v501Cloud.rev=null;v501Cloud.base=null;v503OAuthGeneration++;v503OAuthPending=false;}
+    window.nbaCloudDisconnect=()=>{v503Pref(false);v503Stop();v501CloudStatus("Google 試算表已停止同步");};
+    function v503Authorize(silent=false){if(v503OAuthPending)return;v503OAuthPending=true;const generation=++v503OAuthGeneration;
+      const fail=()=>{if(generation!==v503OAuthGeneration)return;v503OAuthPending=false;v501CloudStatus("Google 需要授權，請點選連線；本機資料保留");};
+      const start=()=>{if(generation!==v503OAuthGeneration)return;try{const client=google.accounts.oauth2.initTokenClient({client_id:V501_CLIENT,scope:'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/script.external_request',error_callback:fail,callback:r=>{if(generation!==v503OAuthGeneration)return;v503OAuthPending=false;if(r.error||!r.access_token){fail();return;}v503Pref(true);v501Cloud.token=r.access_token;clearInterval(v501Cloud.timer);v501Cloud.timer=setInterval(v501Tick,5000);clearTimeout(v503RenewTimer);v503RenewTimer=setTimeout(()=>{v503Stop();v503Authorize(true);},Math.max(30,(Number(r.expires_in)||3600)-90)*1000);v501Tick();}});client.requestAccessToken({prompt:silent?"none":""});}catch(e){fail();}};
+      if(window.google?.accounts?.oauth2)start();else{const el=document.createElement("script");el.src="https://accounts.google.com/gsi/client";el.onload=start;el.onerror=fail;document.head.appendChild(el);}setTimeout(()=>{if(v503OAuthPending&&generation===v503OAuthGeneration){v503OAuthGeneration++;v503OAuthPending=false;v501CloudStatus("Google 授權未完成，請點選連線");}},30000);
+    }
+    window.nbaCloudConnect=()=>v503Authorize(false);
 
     async function v502Boot() {
       try { await hydrateDbFromIndexedDB(); } catch(e) {
@@ -6996,11 +7020,12 @@ function renderOcrReviewBody() {
       currentDate = getInitialDate();
       syncDayDynamicAverages(currentDate);
       const statusEl = document.getElementById("scheduleStatus");
-      if (statusEl) statusEl.textContent = `v5.0.2｜${dbStorageMode}｜賽程同步中／比分每180秒更新`;
+      if (statusEl) statusEl.textContent = `v5.0.3｜${dbStorageMode}｜賽程同步中／比分每180秒更新`;
       setDataUpdateState("正在檢查最新賽程與歷史數據");
       renderAll();
       fetchNbaSchedule(currentDate);
       startLiveScorePolling();
+      if(v503Pref()&&dbStorageMode==="IndexedDB")v503Authorize(true);
     };
   </script>
 </body>
